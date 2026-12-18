@@ -191,7 +191,10 @@ function languagePreference(config) {
 }
 
 export function apply(ctx, config) {
-  const pending = { token: ensureToken() }
+  let readyToken
+  const tokenReady = ensureToken().then(token => {
+    readyToken = token
+  }).catch(error => warn(ctx, 'local CLI credential unavailable: ' + (error.code ?? 'unknown')))
   const abort = new AbortController()
 
   function registry() {
@@ -683,19 +686,23 @@ export function apply(ctx, config) {
     return { items, more: page.hasMore === true }
   }
 
-  const authorize = async (req) => {
+  const refusalFor = (req) => {
     const remote = req.socket?.remoteAddress ?? ''
     if (!LOOPBACK.has(remote)) return 'not a loopback client'
-    const supplied = String(req.headers['x-local-cli-token'] ?? '').trim()
+    const supplied = String(req.headers?.['x-local-cli-token'] ?? '').trim()
     if (supplied === '') return 'missing x-local-cli-token header'
-    let expected
-    try {
-      expected = await pending.token
-    } catch (error) {
-      return `token unavailable: ${error instanceof Error ? error.message : String(error)}`
-    }
-    if (supplied !== expected) return 'token mismatch'
+    if (readyToken === undefined) return 'token unavailable'
+    if (supplied !== readyToken) return 'token mismatch'
     return undefined
+  }
+
+  // DSH >= 0.2.2-rc.2 checks admission synchronously before dispatch.
+  // Only authenticated loopback clients can proceed without an Electron Peer.
+  // Keep the handler check too: older Hosts don't evaluate route policies.
+  const auth = req => refusalFor(req) === undefined ? 'anonymous' : 'deny'
+  const authorize = async req => {
+    await tokenReady
+    return refusalFor(req)
   }
 
   // ---------------------------------------------------------- approval channel
@@ -709,6 +716,7 @@ export function apply(ctx, config) {
     transport: createApprovalTransport({ host: ctx }),
   })
   const approvalRoutes = registerApprovalRoutes(ctx, {
+    auth,
     authorize,
     reply,
     readJsonBody,
@@ -722,6 +730,7 @@ export function apply(ctx, config) {
 
   ctx.effect(() =>
     ctx.webServer.register({
+      auth,
       kind: 'exact',
       path: '/local-cli/health',
       handler: async (req, res) => {
@@ -730,6 +739,7 @@ export function apply(ctx, config) {
         return reply(res, 200, {
           ok: true,
           origin: ctx.webServer.getOrigin(),
+          protocolVersion: 1,
           // Enough to tell one Host apart from another on this machine.
           electron: process.versions.electron ?? null,
           node: process.versions.node,
@@ -779,6 +789,7 @@ export function apply(ctx, config) {
 
   ctx.effect(() =>
     ctx.webServer.register({
+      auth,
       kind: 'exact',
       path: '/local-cli/sessions',
       handler: async (req, res) => {
@@ -886,6 +897,7 @@ export function apply(ctx, config) {
 
   ctx.effect(() =>
     ctx.webServer.register({
+      auth,
       kind: 'exact',
       path: '/local-cli/queue',
       handler: async (req, res) => {
@@ -954,6 +966,7 @@ export function apply(ctx, config) {
 
   ctx.effect(() =>
     ctx.webServer.register({
+      auth,
       kind: 'exact',
       path: '/local-cli/status',
       handler: async (req, res) => {
@@ -984,6 +997,7 @@ export function apply(ctx, config) {
 
   ctx.effect(() =>
     ctx.webServer.register({
+      auth,
       kind: 'exact',
       path: '/local-cli/workspaces',
       handler: async (req, res) => {
@@ -1003,6 +1017,7 @@ export function apply(ctx, config) {
 
   ctx.effect(() =>
     ctx.webServer.register({
+      auth,
       kind: 'exact',
       path: '/local-cli/create',
       handler: async (req, res) => {
@@ -1048,6 +1063,7 @@ export function apply(ctx, config) {
 
   ctx.effect(() =>
     ctx.webServer.register({
+      auth,
       kind: 'exact',
       path: '/local-cli/transcript',
       handler: async (req, res) => {
@@ -1083,6 +1099,7 @@ export function apply(ctx, config) {
 
   ctx.effect(() =>
     ctx.webServer.register({
+      auth,
       kind: 'exact',
       path: '/local-cli/stream',
       handler: async (req, res) => {
@@ -1266,6 +1283,7 @@ export function apply(ctx, config) {
 
   ctx.effect(() =>
     ctx.webServer.register({
+      auth,
       kind: 'exact',
       path: '/local-cli/ask',
       handler: async (req, res) => {
@@ -1405,7 +1423,7 @@ export function apply(ctx, config) {
   // the services they need stay optional: this Host profile composes
   // permissionPresets/userQuestions/commands today, and a future profile that
   // does not loses only these four routes instead of the whole bridge.
-  registerPermissionRoutes(ctx, { authorize, reply, readJsonBody, resolveSession, abort })
+  registerPermissionRoutes(ctx, { auth, authorize, reply, readJsonBody, resolveSession, abort })
 
   ctx.effect(() => () => abort.abort())
 }

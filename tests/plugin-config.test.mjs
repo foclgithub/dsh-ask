@@ -81,7 +81,7 @@ function makeRequest(token) {
 }
 
 /** The services the bridge injects, stubbed down to what health touches. */
-function createContext(routes) {
+function createContext(routes, policies = new Map()) {
   return {
     effect(fn) {
       const disposer = fn()
@@ -92,6 +92,7 @@ function createContext(routes) {
     },
     webServer: {
       register(route) {
+        policies.set(route.path, route.auth)
         routes.set(route.path, route.handler)
         return () => routes.delete(route.path)
       },
@@ -117,6 +118,30 @@ function createContext(routes) {
     },
   }
 }
+
+test('Desktop admission accepts only authenticated loopback CLI requests without an Electron peer', async () => {
+  const routes = new Map()
+  const policies = new Map()
+  apply(createContext(routes, policies))
+  const token = await bridgeToken()
+  const health = makeResponse()
+  await routes.get('/local-cli/health')(makeRequest(token), health)
+  assert.equal(health.status, 200)
+  for (const [path, auth] of policies) {
+    const policy = req => typeof auth === 'function' ? auth(req) : auth ?? 'required'
+    assert.equal(policy(makeRequest(token)), 'anonymous', path)
+    const remote = makeRequest(token)
+    remote.socket.remoteAddress = '192.0.2.10'
+    for (const req of [remote, makeRequest('wrong'), makeRequest(undefined)]) {
+      assert.notEqual(policy(req), 'anonymous', path)
+      // Older hosts dispatch directly. The handler must still enforce the same guard.
+      const res = makeResponse()
+      await routes.get(path)(req, res)
+      assert.equal(res.status, 401, path)
+    }
+  }
+  assert.equal(JSON.parse(health.text).protocolVersion, 1)
+})
 
 async function mount(config) {
   const routes = new Map()

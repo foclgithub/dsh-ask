@@ -283,6 +283,7 @@ export function registerApprovalRoutes(ctx, helpers) {
   for (const route of routes) {
     ctx.effect(() =>
       ctx.webServer.register({
+        auth: helpers.auth,
         kind: 'exact',
         path: route.path,
         handler: async (req, res) => {

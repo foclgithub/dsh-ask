@@ -632,18 +632,39 @@ function appIsRunning(appPath) {
 }
 
 /** One readiness probe; undefined means "not answering yet". */
-async function probeHost(origin, token) {
+async function probeHost(origin, token, starting) {
+  let response
   try {
-    const response = await fetch(`${origin.replace(/\/+$/, '')}/local-cli/health`, {
+    response = await fetch(`${origin.replace(/\/+$/, '')}/local-cli/health`, {
       headers: { 'x-local-cli-token': token },
+      redirect: 'error',
       signal: AbortSignal.timeout(1_500),
     })
-    if (response.ok !== true) return undefined
-    const body = await response.json().catch(() => undefined)
-    return body?.ok === true ? body : undefined
   } catch {
     return undefined
   }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    // The listener can precede plugin registration during Desktop startup.
+    if (starting) return undefined
+    if (response.status === 401) {
+      throw new Error(msg('HTTP 401: authentication failed. Check Desktop and DSH Ask Terminal compatibility and credentials.'))
+    }
+    if (response.status === 403) {
+      throw new Error(msg('HTTP 403: access denied. Check the local connection and CLI credentials.'))
+    }
+    if (response.status === 404) {
+      throw new Error(msg('HTTP 404: check that the DSH Ask Terminal plugin is enabled and ready.'))
+    }
+    return undefined
+  }
+  const body = await response.json().catch(() => undefined)
+  if (body?.ok !== true) return undefined
+  // Bridges predating the version field use the original protocol.
+  if (body.protocolVersion !== undefined && body.protocolVersion !== 1) {
+    throw new Error(msg('incompatible bridge protocol version. Update dsh-ask and DSH Ask Terminal together.'))
+  }
+  return body
 }
 
 /**
@@ -663,11 +684,11 @@ async function connectToHost(options) {
   const tokenFile = join(DIR, 'token')
   const endpointFile = join(DIR, 'endpoint')
 
-  const attempt = async () => {
+  const attempt = async (starting = false) => {
     const endpoint = options.url ?? (await readText(endpointFile))
     const token = await readText(tokenFile)
     if (endpoint === undefined || token === undefined) return undefined
-    const instance = await probeHost(endpoint, token)
+    const instance = await probeHost(endpoint, token, starting)
     if (instance === undefined) return undefined
     return { base: endpoint.replace(/\/+$/, ''), token, instance }
   }
@@ -711,7 +732,7 @@ async function connectToHost(options) {
   let announced = false
   while (Date.now() < deadline) {
     await sleep(500)
-    const ready = await attempt()
+    const ready = await attempt(Date.now() + 500 < deadline)
     if (ready !== undefined) {
       // Connected: the ready line and everything after it speak the language the
       // Desktop plugin reports, not the offline one.

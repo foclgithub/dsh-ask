@@ -236,6 +236,14 @@ line-based one; piped input, --json and TERM=dumb never start it).
     '当前模型不支持图片输入。请在 DeepSeek Harness 应用里换一个支持视觉的模型后重试；本 CLI 不会替用户切换模型。',
 
   // ---------------------------------------------------------------- host
+  'HTTP 401: authentication failed. Check Desktop and DSH Ask Terminal compatibility and credentials.':
+    'HTTP 401：认证失败。请检查桌面版与 DSH Ask 终端插件的兼容性及本机凭据。',
+  'HTTP 403: access denied. Check the local connection and CLI credentials.':
+    'HTTP 403：连接被拒绝。请检查本机连接和 CLI 凭据。',
+  'HTTP 404: check that the DSH Ask Terminal plugin is enabled and ready.':
+    'HTTP 404：请检查 DSH Ask 终端插件是否已启用、加载完成。',
+  'incompatible bridge protocol version. Update dsh-ask and DSH Ask Terminal together.':
+    '插件协议版本不兼容。请同步更新 dsh-ask 和 DSH Ask 终端插件。',
   'no Host answers at {endpoint}': '{endpoint} 上没有 Host 响应',
   ' (auto-start disabled)': '（已禁用自动启动）',
   'the Desktop app cannot be launched from this CLI on this platform': '此平台上本 CLI 无法启动桌面应用',

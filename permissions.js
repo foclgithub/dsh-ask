@@ -546,6 +546,7 @@ export function registerPermissionRoutes(ctx, helpers) {
 
   ctx.effect(() =>
     ctx.webServer.register({
+      auth: helpers.auth,
       kind: 'exact',
       path: '/local-cli/permissions',
       handler: async (req, res) => {
@@ -566,6 +567,7 @@ export function registerPermissionRoutes(ctx, helpers) {
 
   ctx.effect(() =>
     ctx.webServer.register({
+      auth: helpers.auth,
       kind: 'exact',
       path: '/local-cli/awaiting',
       handler: async (req, res) => {
@@ -589,6 +591,7 @@ export function registerPermissionRoutes(ctx, helpers) {
 
   ctx.effect(() =>
     ctx.webServer.register({
+      auth: helpers.auth,
       kind: 'exact',
       path: '/local-cli/answer',
       handler: async (req, res) => {

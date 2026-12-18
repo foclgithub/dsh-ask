@@ -64,7 +64,7 @@ const STATUS = {
  * Desktop plugin's `cliPreferences.language`; a function is re-evaluated per
  * request, which lets one Host switch its reported setting between runs.
  */
-async function startHost({ health = {} } = {}) {
+async function startHost({ health = {}, healthStatus = 200 } = {}) {
   const requests = []
   const host = { requests }
   const server = createServer(async (req, res) => {
@@ -72,6 +72,10 @@ async function startHost({ health = {} } = {}) {
     requests.push(url.pathname + url.search)
     switch (url.pathname) {
       case '/local-cli/health': {
+        if (healthStatus !== 200) {
+          res.writeHead(healthStatus)
+          return res.end('private failure details')
+        }
         const extra = typeof health === 'function' ? health() : health
         return json(res, 200, { ok: true, origin: host.origin, pid: 4242, capabilities: {}, ...extra })
       }
@@ -184,6 +188,27 @@ function assertNoMissingKey(text, label) {
 }
 
 // ------------------------------------------------------------------ help text
+
+test('health reports admission, missing routes and incompatible bridges before dispatch', async () => {
+  const home = await makeHome()
+  for (const [options, expected] of [
+    [{ healthStatus: 401 }, /401.*认证/],
+    [{ healthStatus: 403 }, /403.*拒绝/],
+    [{ healthStatus: 404 }, /404.*插件/],
+    [{ health: { protocolVersion: 2 } }, /协议版本/],
+  ]) {
+    const host = await startHost(options)
+    try {
+      const result = await runAsk(baseEnv(home), ['--lang', 'zh', '--url', host.origin, 'workspaces'])
+      assert.equal(result.code, 1)
+      assert.match(result.stderr, expected)
+      assert.doesNotMatch(result.stderr, /private failure details|test-token/)
+      assert.deepEqual(host.requests, ['/local-cli/health'])
+    } finally {
+      await host.close()
+    }
+  }
+})
 
 test('the help text is Chinese by default and English with --lang en', async () => {
   const home = await makeHome()
