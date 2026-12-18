@@ -277,7 +277,8 @@ test('bare startup is only a local draft; the first text send creates exactly on
   try {
     const draft = await tui.untilView((view) => view.sessionId === '' && view.status === 'draft', 'local draft')
     assert.equal(draft.modal, null)
-    assert.match(draft.hint, /发送时创建会话/)
+    assert.match(draft.hint, /Ctrl\+P/)
+    assert.match(draft.statusLines.join(' '), /发送时创建会话/)
     assert.equal(requests.newConversationForDirectory.length, 0)
     assert.equal(requests.newConversationWithOptions.length, 0)
     assert.equal(requests.ask.length, 0)

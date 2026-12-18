@@ -23,12 +23,32 @@
 export const TUI_CATALOG = {
   // ------------------------------------------------------------- hints
   'hint.ready': {
-    zh: 'Enter 发送 · / 命令 · ? 快捷键 · Esc 中断 · Ctrl+C 退出',
-    en: 'Enter to send · / commands · ? shortcuts · Esc interrupt · Ctrl+C quit',
+    zh: 'Enter 发送 · Ctrl+P 续聊 · Ctrl+N 新建 · / 命令 · ? 帮助',
+    en: 'Enter send · Ctrl+P resume · Ctrl+N new · / commands · ? help',
   },
   'hint.draft': {
-    zh: '本地草稿 · 发送时创建会话 · / 命令 · ? 快捷键 · Ctrl+C 退出',
-    en: 'Local draft · a session is created when you send · / commands · ? shortcuts · Ctrl+C quit',
+    zh: 'Enter 发送 · Ctrl+P 续聊 · / 命令 · ? 帮助 · Ctrl+C 退出',
+    en: 'Enter send · Ctrl+P resume · / commands · ? help · Ctrl+C quit',
+  },
+  'status.localDraft': {
+    zh: '本地草稿 · 首次发送时创建会话',
+    en: 'Local draft · created on first send',
+  },
+  'picker.draft': {
+    zh: '草稿',
+    en: 'Draft',
+  },
+  'picker.today': {
+    zh: '今天',
+    en: 'Today',
+  },
+  'picker.tabAll': {
+    zh: 'Tab 全部项目',
+    en: 'Tab all projects',
+  },
+  'picker.tabProject': {
+    zh: 'Tab 当前项目',
+    en: 'Tab current project',
   },
   'hint.busy': {
     zh: '等待本轮 · Esc 中断本地等待（远端不会取消） · Ctrl+C 先清空草稿',
@@ -1497,12 +1517,12 @@ export const TUI_CATALOG = {
     en: 'Select a session',
   },
   'picker.select-enter-resume-switch-scope-type-to': {
-    zh: '↑↓ 选择 · Enter 恢复/切换范围 · 输入过滤 · Esc 新建会话',
-    en: '↑↓ select · Enter resume/switch scope · type to filter · Esc new session',
+    zh: '↑↓ 选择 · Enter 确认{scope} · Esc 新建',
+    en: '↑↓ select · Enter choose{scope} · Esc new',
   },
   'picker.select-enter-switch-switch-scope-type-to': {
-    zh: '↑↓ 选择 · Enter 切换/切换范围 · 输入过滤 · Esc 关闭',
-    en: '↑↓ select · Enter switch/switch scope · type to filter · Esc close',
+    zh: '↑↓ 选择 · Enter 确认{scope} · Esc 返回',
+    en: '↑↓ select · Enter choose{scope} · Esc back',
   },
   'picker.session-scope-resolution-failed-not-falling': {
     zh: '会话范围解析失败（{p1}）· 未回退全部会话',

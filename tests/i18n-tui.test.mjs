@@ -313,13 +313,11 @@ test('the catalog gives every key both languages and only this tool owns text', 
     assert.notEqual(entry.zh.trim(), '', `${key}.zh is not empty`)
     assert.notEqual(entry.en.trim(), '', `${key}.en is not empty`)
   }
-  // The zh column must stay byte-identical to the wording the old tests and
-  // the view.ui contract expect; the en column really is a translation.
-  assert.equal(t('hint.ready').zh, 'Enter 发送 · / 命令 · ? 快捷键 · Esc 中断 · Ctrl+C 退出')
-  assert.equal(t('hint.draft').zh, '本地草稿 · 发送时创建会话 · / 命令 · ? 快捷键 · Ctrl+C 退出')
+  assert.match(t('hint.ready').zh, /Ctrl\+P 续聊/)
+  assert.match(t('hint.draft').zh, /Ctrl\+P 续聊/)
   assert.equal(t('status.attention').zh, '⚠待处理')
   assert.equal(t('status.turnsSteps').zh, '{turns}轮/{steps}步')
-  assert.match(t('hint.draft').en, /Local draft/)
+  assert.match(t('hint.draft').en, /Ctrl\+P resume/)
   assert.match(t('status.turnsSteps').en, /turns\/.*steps/)
   for (const key of ['hint.ready', 'hint.draft', 'hint.busy', 'hint.commands', 'help.title']) {
     assert.ok(CJK.test(t(key).zh), `${key}.zh is Chinese`)
@@ -397,7 +395,8 @@ test('runTui with lang en translates the basic hints, command table and help', a
   try {
     const draft = await draftView(tui, t('hint.draft').en)
     assert.equal(draft.hint, t('hint.draft').en)
-    assert.equal(draft.hint, 'Local draft · a session is created when you send · / commands · ? shortcuts · Ctrl+C quit')
+    assert.match(draft.hint, /Ctrl\+P resume/)
+    assert.deepEqual(draft.statusLines, ['Local draft · created on first send'])
 
     await tui.type('/')
     const menu = await tui.untilView((view) => view.modal?.kind === 'commands', 'command popup')
@@ -751,7 +750,7 @@ test('the session picker is complete in zh and en', async () => {
         (v) => v.modal?.kind === 'sessions' && v.modal.title === t('picker.select-a-session')[lang],
         `${lang} picker`,
       )
-      assert.equal(page.modal.footer, t('picker.select-enter-resume-switch-scope-type-to')[lang])
+      assert.equal(page.modal.footer, t('picker.select-enter-resume-switch-scope-type-to')[lang].replace('{scope}', ''))
       const newItem = page.modal.items.find((item) => item.label === t('picker.newSession')[lang])
       assert.ok(newItem !== undefined, `${lang} picker offers the new-session entry`)
       assert.match(newItem.detail, lang === 'en' ? /created on the first send/ : /首次发送时创建/)

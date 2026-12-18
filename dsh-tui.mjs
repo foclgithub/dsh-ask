@@ -822,6 +822,7 @@ export function buildStatusLines(session, { lang = DEFAULT_LANGUAGE, status = 'r
   if (session === undefined || session === null) return []
   const t = createTranslator(lang, TUI_CATALOG)
   const statusline = session.statusline
+  if (status === 'draft' && session.sessionId === '') return [t('status.localDraft')]
   const model = statusline?.model
   const first = [
     statusLabel(model?.model),
@@ -3365,9 +3366,10 @@ export async function runTui(config = {}) {
     if (modal.filterable === false) return modal.items
     const query = modal.query.trim().toLowerCase()
     if (query === '') return modal.items
-    return modal.items.filter((item) =>
-      `${item.label} ${item.detail ?? ''}`.toLowerCase().includes(query),
-    )
+    return modal.items.filter((item) => {
+      if (modal.kind === 'sessions' && !item.sessionId && !item.draftKey) return false
+      return `${item.label} ${item.detail ?? ''} ${item.search ?? ''}`.toLowerCase().includes(query)
+    })
   }
 
   function clampSelected(modal) {
@@ -3395,9 +3397,9 @@ export async function runTui(config = {}) {
           : path !== ''
             ? oneLine(basenameOf(path), 60)
             : oneLine(String(scope.workspace ?? ''), 80)
-      return path !== '' && path !== title ? `${title} · ${oneLine(path, 120)}` : title
+      return title
     }
-    return oneLine(String(scope.cwd ?? scope.dir ?? ''), 120)
+    return oneLine(basenameOf(scope.cwd ?? scope.dir ?? ''), 80)
   }
 
   /**
@@ -3582,10 +3584,7 @@ export async function runTui(config = {}) {
       key: 'picker:scope',
       action: 'toggle-scope',
       label,
-      detail:
-        modal.scope.mode === 'all'
-          ? t('picker.explicitly-restore-the-default-workspace')
-          : t('picker.explicitly-switch-to-all-sessions-no'),
+      detail: '',
     }
   }
 
@@ -3597,11 +3596,23 @@ export async function runTui(config = {}) {
     if (typeof options.workspace === 'string' && options.workspace !== '') {
       return t('picker.workspace-created-on-the-first-send', { p1: oneLine(options.workspace, 100) })
     }
-    const directory = oneLine(pickerScopeDirectory(modal), 120)
-    if (modal?.scope?.mode === 'workspace') {
-      return t('picker.created-on-the-first-send', { p1: oneLine(modal.scope.label, 100), p2: directory })
+    if (modal.scope.mode === 'all' || modal.degraded) {
+      return t('picker.created-on-the-first-send-2', { p1: basenameOf(pickerScopeDirectory(modal)) })
     }
-    return t('picker.created-on-the-first-send-2', { p1: directory })
+    return ''
+  }
+
+  function pickerTime(timestamp) {
+    if (!timestamp) return ''
+    const date = new Date(timestamp)
+    if (Number.isNaN(date.getTime())) return ''
+    const now = new Date()
+    const pad = value => String(value).padStart(2, '0')
+    const year = date.getFullYear() === now.getFullYear() ? '' : `${date.getFullYear()}-`
+    const day = date.toDateString() === now.toDateString()
+      ? t('picker.today')
+      : `${year}${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+    return `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}`
   }
 
   function buildPickerItems(rows, modal) {
@@ -3631,10 +3642,22 @@ export async function runTui(config = {}) {
         readOnly: true,
       })
     }
-    for (const row of rows) {
-      const flags = [row.running === true ? 'running' : '', row.blank === true ? 'blank' : '']
-        .filter(Boolean)
-        .join(',')
+    const showProject = modal.scope.mode === 'all' || modal.degraded
+    for (const draft of state.sessions.values()) {
+      if (!isDraftSession(draft) || draft.key === state.activeKey) continue
+      if (!showProject && draft.cwd !== pickerScopeDirectory(modal)) continue
+      const preview = draft.input.trim() || draft.attachments.pending.map(imageName).join(', ')
+      if (!preview) continue
+      items.push({
+        key: draft.key,
+        draftKey: draft.key,
+        label: `[${t('picker.draft')}] ${oneLine(preview, 100)}`,
+        detail: showProject ? basenameOf(draft.cwd) : '',
+        search: draft.cwd,
+      })
+    }
+    const recent = [...rows].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    for (const row of recent) {
       const label =
         typeof row.title === 'string' && row.title !== ''
           ? oneLine(row.title, 120)
@@ -3643,13 +3666,16 @@ export async function runTui(config = {}) {
             : row.preview === '' || row.preview === undefined
               ? t('picker.no-prompt')
               : oneLine(row.preview, 120)
-      const detailParts = [shortId(row.sessionId)]
-      if (typeof row.cwd === 'string' && row.cwd !== '') detailParts.push(oneLine(row.cwd, 120))
-      if (flags !== '') detailParts.push(flags)
+      const detailParts = [shortId(row.sessionId).replace(/^session-([a-f0-9]{8})-$/i, '$1')]
+      if (row.running) detailParts.push(t('msg.running'))
+      if (showProject && row.cwd) detailParts.push(oneLine(basenameOf(row.cwd), 60))
+      if (row.updatedAt) detailParts.push(pickerTime(row.updatedAt))
       items.push({
         key: `picker:session:${String(row.sessionId)}`,
         label,
-        detail: detailParts.join(' · '),
+        detail: detailParts.filter(Boolean).join(' · '),
+        search: `${row.sessionId} ${row.cwd ?? ''}`,
+        blank: row.blank === true,
         sessionId: String(row.sessionId),
       })
     }
@@ -3689,9 +3715,7 @@ export async function runTui(config = {}) {
       items: [],
       selected: 0,
       query: '',
-      footer: initial
-        ? t('picker.select-enter-resume-switch-scope-type-to')
-        : t('picker.select-enter-switch-switch-scope-type-to'),
+      footer: '',
       useOptionsForNew: initial,
       defaultScope: { ...defaultScope },
       scope: { ...defaultScope },
@@ -3704,25 +3728,20 @@ export async function runTui(config = {}) {
     if (initial === false) state.phase = state.activeKey === null ? 'pick' : 'chat'
     requestRender()
     await refreshPickerItems(modal)
-    modal.selected = initial ? 0 : Math.max(0, indexOfActive(modal.items))
-    clampSelected(modal)
-    requestRender()
   }
 
-  async function refreshPickerItems(modal) {
-    const previous = filteredItems(modal)[modal.selected]
-    const previousKey =
-      previous?.key ??
-      (previous?.sessionId === undefined ? undefined : `picker:session:${String(previous.sessionId)}`)
+  async function refreshPickerItems(modal, { preserveSelection = true } = {}) {
+    const previous = preserveSelection ? filteredItems(modal)[modal.selected] : undefined
     await loadPickerRows(modal)
     modal.items = buildPickerItems(modal.rows, modal)
-    let restored = -1
-    if (previousKey !== undefined) {
-      restored = modal.items.findIndex((item) => item.key === previousKey)
-    }
-    if (restored >= 0) modal.selected = restored
-    else if (modal.selected > modal.items.length - 1) modal.selected = Math.max(0, modal.items.length - 1)
-    clampSelected(modal)
+    const tab = modal.scope.mode === 'all' ? t('picker.tabProject') : t('picker.tabAll')
+    const scope = modal.scopeSupported ? ` · ${tab}` : ''
+    modal.footer = modal.initial
+      ? t('picker.select-enter-resume-switch-scope-type-to', { scope })
+      : t('picker.select-enter-switch-switch-scope-type-to', { scope })
+    const items = filteredItems(modal)
+    const restored = items.findIndex(item => item.key === previous?.key)
+    modal.selected = restored >= 0 ? restored : preferredPickerIndex(items)
     requestRender()
   }
 
@@ -3737,14 +3756,13 @@ export async function runTui(config = {}) {
         dir: modal.defaultScope.dir ?? activeSession()?.cwd ?? state.baseCwd,
       }
     }
-    modal.selected = 0
-    await refreshPickerItems(modal)
+    await refreshPickerItems(modal, { preserveSelection: false })
   }
 
-  function indexOfActive(items) {
-    if (state.activeKey === null) return 0
-    const found = items.findIndex((item) => item.sessionId === state.activeKey)
-    return found < 0 ? 0 : found
+  function preferredPickerIndex(items) {
+    const latest = items.findIndex(item => item.sessionId && !item.blank)
+    if (latest >= 0) return latest
+    return Math.max(0, items.findIndex(item => item.sessionId || item.draftKey))
   }
 
   function closeModal() {
@@ -3804,6 +3822,10 @@ export async function runTui(config = {}) {
     requestRender()
     if (item.newConversation === true) {
       await startDraftSession({ useOptions: draftUseOptions(), cwd: scopeDirectory })
+      return
+    }
+    if (item.draftKey !== undefined) {
+      if (isDraftSession(state.sessions.get(item.draftKey))) await switchTo(item.draftKey)
       return
     }
     if (item.sessionId === undefined) {
@@ -4219,6 +4241,10 @@ export async function runTui(config = {}) {
     if (existing !== undefined) {
       state.activeKey = sessionId
       state.phase = 'chat'
+      if (isDraftSession(existing)) {
+        requestRender()
+        return
+      }
       state.hadSession = true
       requestRender()
       await refreshSessionContext(existing)
@@ -5457,13 +5483,17 @@ export async function runTui(config = {}) {
     quit(0)
   }
 
-  function handleModalKey(modal, event) {
+  async function handleModalKey(modal, event) {
     if (modal.kind === 'question-input') {
       handleQuestionInputKey(modal, event)
       return
     }
     const items = filteredItems(modal)
     switch (event.name) {
+      case 'tab':
+      case 'shift-tab':
+        if (modal.kind === 'sessions') await togglePickerScope(modal)
+        return
       case 'up':
       case 'wheelup':
         modal.selected = items.length === 0 ? 0 : (modal.selected - 1 + items.length) % items.length
@@ -5492,7 +5522,8 @@ export async function runTui(config = {}) {
         return
       case 'backspace':
         if (modal.filterable !== false && modal.query !== '') {
-          modal.query = modal.query.slice(0, -1)
+          modal.query = Array.from(modal.query).slice(0, -1).join('')
+          if (modal.kind === 'sessions') modal.selected = modal.query ? 0 : preferredPickerIndex(modal.items)
           clampSelected(modal)
           requestRender()
         }
@@ -5501,13 +5532,15 @@ export async function runTui(config = {}) {
         closeModal()
         return
       case 'enter':
-        void activateModalItem()
+        if (modal.kind === 'sessions') await activateModalItem()
+        else void activateModalItem()
         return
       case 'text': {
         if (modal.filterable === false) return
         const text = event.text.replace(/\n/g, ' ').replace(/\s+/g, ' ')
         if (text === '') return
         modal.query += text
+        if (modal.kind === 'sessions') modal.selected = 0
         clampSelected(modal)
         requestRender()
         return
@@ -5720,7 +5753,7 @@ export async function runTui(config = {}) {
 
     const modal = topModal()
     if (modal !== undefined) {
-      handleModalKey(modal, event)
+      await handleModalKey(modal, event)
       return
     }
     const session = activeSession()

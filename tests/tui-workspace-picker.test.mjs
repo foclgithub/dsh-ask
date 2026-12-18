@@ -338,6 +338,57 @@ test('a bare draft defaults to the CLI cwd, or its registered workspace', async 
 // 2. Scope toggle / empty list / old Host / -w error
 // ---------------------------------------------------------------------------
 
+test('resume prefers the latest conversation over a blank row, Tab keeps search and Enter resumes the match', async () => {
+  const rows = [
+    { ...ROWS[0], blank: true, updatedAt: Date.now() },
+    { ...ROWS[1], running: true, updatedAt: Date.now() - 60000 },
+  ]
+  const { adapter, requests } = makeAdapter({ scopedRows: () => rows })
+  const tui = boot(adapter)
+  try {
+    await tui.untilView(v => v.status === 'draft', 'draft')
+    const { modal } = await openPicker(tui)
+    const selected = modal.items[modal.selected]
+    assert.equal(selected.label, 'Conversation B')
+    assert.match(selected.detail, /运行中/)
+    assert.match(selected.detail, /\d\d:\d\d/)
+    assert.doesNotMatch(selected.detail, /stale/)
+    await type(tui, 'conversation b')
+    await tui.press('', 'tab')
+    assert.equal(requests.listSessionsScoped.at(-1).all, true)
+    assert.equal(tui.last().modal.query, 'conversation b')
+    await tui.press('', 'enter')
+    await tui.untilView(v => v.sessionId === 'sess-b', 'resumed')
+    assert.equal(requests.ask.length, 0)
+  } finally {
+    await stopTui(tui)
+  }
+})
+
+test('a local draft with an attachment can be reopened across projects without sending', async () => {
+  const { adapter, requests } = makeAdapter({ scopedRows: () => ROWS })
+  const tui = boot(adapter)
+  try {
+    await tui.untilView(v => v.status === 'draft', 'draft')
+    await type(tui, '稍后再写')
+    await tui.press('', 'ctrl-v')
+    await tui.untilView(v => v.attachments.length === 1, 'attachment')
+    await openPicker(tui)
+    await selectItem(tui, 'Conversation A')
+    await tui.untilView(v => v.sessionId === 'sess-a' && v.status === 'ready', 'switched')
+    await openPicker(tui)
+    await tui.press('', 'tab')
+    await selectItem(tui, '稍后再写')
+    const draft = await tui.untilView(v => v.modal === null && v.status === 'draft', 'recovered draft')
+    assert.equal(draft.input, '稍后再写')
+    assert.equal(draft.attachments.length, 1)
+    assert.equal(requests.newConversationForDirectory.length, 0)
+    assert.equal(requests.ask.length, 0)
+  } finally {
+    await stopTui(tui)
+  }
+})
+
 test('the visible scope item toggles between all sessions and the default workspace', async () => {
   const { adapter, requests } = makeAdapter()
   const tui = boot(adapter, { initialSession: 'sess-a' })
