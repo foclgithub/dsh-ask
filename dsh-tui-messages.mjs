@@ -74,6 +74,10 @@ export const TUI_CATALOG = {
     zh: '已提交 · 正在监看远端真实进度（没有重发原 prompt）',
     en: 'Submitted · watching real remote progress (the original prompt was not resent)',
   },
+  'hint.watchTimeout': {
+    zh: '本轮等待超时 · 远端仍在后台跑，正自动刷新进度（不要重复发送）',
+    en: 'Turn wait timed out · still running remotely, refreshing automatically (do not resend)',
+  },
   'hint.initializing': {
     zh: '正在读取会话…',
     en: 'Loading sessions…',
@@ -135,6 +139,10 @@ export const TUI_CATALOG = {
   'cmd.history': {
     zh: '重新拉取会话记录',
     en: 'Fetch the session transcript again',
+  },
+  'cmd.copy': {
+    zh: '复制内容：/copy [code [n] | <n> | all | id | input]（默认最新回复，同 Ctrl+O）',
+    en: 'Copy content: /copy [code [n] | <n> | all | id | input] (defaults to latest reply, same as Ctrl+O)',
   },
   'cmd.clear': {
     zh: '只清空当前界面的消息，会话不变（等同 Ctrl+L）',
@@ -226,6 +234,10 @@ export const TUI_CATALOG = {
     zh: '只清空当前界面的消息，会话不变',
     en: 'Clear only the on-screen messages; the session is unchanged',
   },
+  'key.ctrlO': {
+    zh: '复制最新一条助手完整回复到剪贴板（也 /copy）',
+    en: 'Copy the latest assistant reply to the clipboard (also /copy)',
+  },
   'key.page': {
     zh: '翻页滚动消息（一屏）；鼠标滚轮逐行滚动；Esc 回到最新',
     en: 'Scroll messages by one page; the mouse wheel scrolls line by line; Esc jumps to the newest',
@@ -245,6 +257,10 @@ export const TUI_CATALOG = {
   'key.f3': {
     zh: '权限预设（/permissions）：显示当前值，选择后需显式确认',
     en: 'Permission presets (/permissions): show the current value; switching needs explicit confirmation',
+  },
+  'key.f4': {
+    zh: '开关鼠标捕获（开启支持滚轮+左键拖选自动复制；关闭可用终端原生划选）',
+    en: 'Toggle mouse capture (when on: wheel + left-drag auto-copy; when off: native terminal selection)',
   },
   'key.ctrlQ': {
     zh: '退出；等待本轮时先按 Esc 或 Ctrl+C 停止本地等待',
@@ -1076,6 +1092,10 @@ export const TUI_CATALOG = {
     zh: '远端本轮已完成 · 已恢复显示远端真实记录（没有重发原 prompt）',
     en: 'The remote turn completed · the real remote transcript is shown again (the original prompt was not resent)',
   },
+  'misc.timeout-still-running-watching': {
+    zh: '等待超时，但远端仍在后台执行 · 已自动切入后台监看，完成后会自动拉取完整回复（请勿重复发送）',
+    en: 'Wait timed out while the turn keeps running remotely · watching in background and will fetch the full reply when done (do not resend)',
+  },
   'misc.this-action-is-not-available-in-this': {
     zh: '这个操作在当前版本不可用',
     en: 'This action is not available in this version',
@@ -1855,5 +1875,71 @@ export const TUI_CATALOG = {
   'statusdetail.status-no-host-status-yet-older-version': {
     zh: 'status      未取到 Host 状态（旧版本没有 /local-cli/status，或尚未刷新）',
     en: 'status      no Host status yet (older version without /local-cli/status, or not refreshed yet)',
+  },
+
+  // ------------------------------------------------------------------ copy
+  'copy.labelLatest': {
+    zh: '最新回复',
+    en: 'latest reply',
+  },
+  'copy.labelCode': {
+    zh: '第 {index} 段代码',
+    en: 'code block #{index}',
+  },
+  'copy.labelMessage': {
+    zh: '倒数第 {index} 条回复',
+    en: 'reply #{index}',
+  },
+  'copy.labelAll': {
+    zh: '完整对话',
+    en: 'full conversation',
+  },
+  'copy.labelId': {
+    zh: '会话 id',
+    en: 'session id',
+  },
+  'copy.labelInput': {
+    zh: '输入框草稿',
+    en: 'composer draft',
+  },
+  'copy.noLatest': {
+    zh: '当前还没有可复制的助手回复',
+    en: 'No assistant reply to copy yet',
+  },
+  'copy.noSessionId': {
+    zh: '尚未创建会话，还没有 sessionId（发送首条消息后可用）',
+    en: 'No session created yet (send a message first)',
+  },
+  'copy.emptyInput': {
+    zh: '输入框为空，没有草稿可复制',
+    en: 'Composer input is empty; nothing to copy',
+  },
+  'copy.emptyTranscript': {
+    zh: '当前对话为空，没有内容可复制',
+    en: 'The conversation is empty; nothing to copy',
+  },
+  'copy.noCodeBlock': {
+    zh: '没有找到第 {index} 段代码块',
+    en: 'No fenced code block #{index} found',
+  },
+  'copy.noMessageAt': {
+    zh: '没有倒数第 {index} 条助手回复',
+    en: 'No assistant reply #{index} found',
+  },
+  'copy.usage': {
+    zh: '用法：/copy [code [n] | <n> | all | id | input]',
+    en: 'Usage: /copy [code [n] | <n> | all | id | input]',
+  },
+  'copy.unavailable': {
+    zh: '当前环境不支持写入剪贴板',
+    en: 'Clipboard write is unavailable in this environment',
+  },
+  'copy.copied': {
+    zh: '✓ 已复制{target}（{chars} 字）',
+    en: '✓ Copied {target} ({chars} chars)',
+  },
+  'copy.failed': {
+    zh: '无法写入剪贴板 · {error}',
+    en: 'Could not copy to clipboard · {error}',
   },
 }

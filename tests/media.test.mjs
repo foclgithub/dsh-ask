@@ -11,6 +11,7 @@ import {
   MAX_TOTAL_BYTES,
   MediaError,
   detectMediaType,
+  encodeOsc52,
   formatBytes,
   loadImage,
   loadImages,
@@ -19,6 +20,7 @@ import {
   readClipboardImage,
   sanitizeTerminalText,
   splitDragPaths,
+  writeClipboardText,
 } from '../dsh-media.mjs'
 
 const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
@@ -901,5 +903,58 @@ describe('formatBytes', () => {
     assert.equal(formatBytes(1024), '1.0 KiB')
     assert.equal(formatBytes(5 * 1024 * 1024), '5.0 MiB')
     assert.equal(formatBytes(12 * 1024 * 1024), '12 MiB')
+  })
+})
+
+describe('writeClipboardText and encodeOsc52', () => {
+  it('encodes UTF-8 text as an OSC 52 escape sequence', () => {
+    const sample = '你好 dsh-ask 😀'
+    const expected = Buffer.from(sample, 'utf8').toString('base64')
+    assert.equal(encodeOsc52(sample), `\x1b]52;c;${expected}\x07`)
+  })
+
+  it('rejects empty or non-string clipboard writes', async () => {
+    await expectMediaError(writeClipboardText(''), 'ECLIPBOARD_EMPTY')
+    await expectMediaError(writeClipboardText(null), 'ECLIPBOARD_EMPTY')
+  })
+
+  it('uses the platform clipboard runner on macOS/Linux', async () => {
+    const seen = []
+    const result = await writeClipboardText('hello 世界', {
+      platform: 'darwin',
+      run: async ({ cmd, args, text }) => {
+        seen.push({ cmd, args, text })
+      },
+    })
+    assert.deepEqual(seen, [{ cmd: 'pbcopy', args: [], text: 'hello 世界' }])
+    assert.equal(result.ok, true)
+    assert.equal(result.method, 'pbcopy')
+    assert.equal(result.chars, 8)
+  })
+
+  it('falls back to OSC 52 on TTY when OS clipboard commands fail', async () => {
+    const output = fakeOutput({ isTTY: true })
+    const result = await writeClipboardText('fallback text', {
+      platform: 'linux',
+      output,
+      run: async () => {
+        throw new Error('no display')
+      },
+    })
+    assert.equal(result.method, 'osc52')
+    assert.equal(output.text(), encodeOsc52('fallback text'))
+  })
+
+  it('fails with ECLIPBOARD_WRITE_FAILED when both OS tools and TTY are unavailable', async () => {
+    await expectMediaError(
+      writeClipboardText('cannot copy', {
+        platform: 'linux',
+        output: fakeOutput({ isTTY: false }),
+        run: async () => {
+          throw new Error('wl-copy not found')
+        },
+      }),
+      'ECLIPBOARD_WRITE_FAILED',
+    )
   })
 })

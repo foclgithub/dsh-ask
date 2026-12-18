@@ -6,8 +6,10 @@
 
 pub mod app;
 pub mod cli;
+pub mod clipboard;
 pub mod input;
 pub mod ipc;
 pub mod protocol;
 pub mod render;
+pub mod selection;
 pub mod text;

@@ -161,6 +161,11 @@ One command. With text it asks; without text it opens the interactive UI.
   send. --plain keeps the older picker: bare start lists Sessions there, and
   Enter / n opens a new conversation.
 
+  Turns run asynchronously in the Desktop Host once accepted: you do not need
+  to keep a command open watching them. Stop the local wait with Ctrl+C or pass
+  a short -t (e.g. -t 2000; timeout means still running, not cancelled), then
+  check anytime with \`status [id]\`, \`history [id]\`, \`awaiting [id]\`, \`queue [id]\` or \`list\`.
+
 options:
   -s, --session <id>   existing Session instead of a new one
   -c, --cwd <dir>      working directory for a new Session (default: $PWD)
@@ -168,7 +173,8 @@ options:
       --create-workspace register that path as a workspace when it is new
   -l, --list [n]       same as \`list\` (default 15, max 50)
   -n, --tail <n>       history messages to read (default 60, max 300)
-  -t, --timeout <ms>   how long to wait for a settled turn (default 180000)
+  -t, --timeout <ms>   local wait limit (default: 600000 idle for streams, 180000 otherwise;
+                       timeout does not cancel the remote Session)
   -u, --url <origin>   endpoint origin, overriding the recorded one
       --json           print the raw JSON instead of rendered text
       --plain          keep the line-based UI on a TTY (no full-screen TUI);
@@ -311,6 +317,12 @@ line-based one; piped input, --json and TERM=dumb never start it).
   'Session, cwd, queue, attachments and the last turn': '会话、目录、队列、附件和上一轮',
   'clear the screen only; the conversation is untouched': '只清屏；对话本身不动',
   'reprint the conversation': '重新打印对话',
+  'copy the latest answer or session id: /copy [id]': '复制最新回答或会话 id：/copy [id]',
+  'copied session id {id} to clipboard': '已复制会话 id {id} 到剪贴板',
+  'nothing to copy yet': '当前没有可复制的回答',
+  'copied {chars} character(s) to clipboard': '已复制 {chars} 个字符到剪贴板',
+  'usage: /copy [id]': '用法：/copy [id]',
+  'cannot copy': '无法复制',
   'queued prompts: /edit <n> <text>, /drop <n>, /steer <n>': '排队的提示词：/edit <n> <text>、/drop <n>、/steer <n>',
   'print the full Session id': '打印完整会话 id',
   'this list': '本列表',
@@ -479,6 +491,10 @@ const USAGE_ZH = `用法：dsh-ask [options] [text...]
   全屏界面打开的是本地草稿，首条发送前既不创建会话也不创建工作区；--plain
   保留旧的选择界面：裸启动会列出会话，Enter / n 新建对话。
 
+  提示词一旦被桌面 Host 接收就会在后台异步执行，无需一直挂着命令盯守：按 Ctrl+C
+  或传短 -t（如 -t 2000；返回 timeout 仅表示仍在运行、不会取消远端会话）即可结束本地等待，
+  之后随时用 \`status [id]\`、\`history [id]\`、\`awaiting [id]\`、\`queue [id]\` 或 \`list\` 查询进度与结果。
+
 选项：
   -s, --session <id>   使用已有会话而不是新建
   -c, --cwd <dir>      新会话的工作目录（默认 $PWD）
@@ -486,7 +502,7 @@ const USAGE_ZH = `用法：dsh-ask [options] [text...]
       --create-workspace 工作区不存在时登记该路径
   -l, --list [n]       等同于 \`list\`（默认 15，最多 50）
   -n, --tail <n>       读取的历史消息数（默认 60，最多 300）
-  -t, --timeout <ms>   等待一轮结束的时长（默认 180000）
+  -t, --timeout <ms>   本地等待上限（默认流式空闲 600000，非流式 180000，超时不取消远端会话）
   -u, --url <origin>   端点地址，覆盖已记录的地址
       --json           输出原始 JSON 而不是渲染后的文本
       --plain          在 TTY 上也保留行式界面（不启动全屏 TUI）；

@@ -18,7 +18,7 @@
  * dragged into the window.
  */
 
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -857,4 +857,148 @@ export function previewImage(image, options = {}) {
   }
   if (isItermTerminal(environment)) return writeItermImage(output, normalized, size)
   return writeSummary(output, normalized, 'terminal-not-supported')
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard text writing + OSC 52 fallback
+// ---------------------------------------------------------------------------
+
+/** Encode `text` as an OSC 52 clipboard escape sequence for the terminal. */
+export function encodeOsc52(text) {
+  const encoded = Buffer.from(String(text ?? ''), 'utf8').toString('base64')
+  return `\x1b]52;c;${encoded}\x07`
+}
+
+function defaultClipboardCommands(platform) {
+  switch (platform) {
+    case 'darwin':
+      return [{ cmd: 'pbcopy', args: [] }]
+    case 'linux':
+      return [
+        { cmd: 'wl-copy', args: [] },
+        { cmd: 'xclip', args: ['-selection', 'clipboard'] },
+        { cmd: 'xsel', args: ['--clipboard', '--input'] },
+      ]
+    case 'win32':
+      return [{ cmd: 'clip', args: [] }]
+    default:
+      return []
+  }
+}
+
+function defaultClipboardWriteRunner({ cmd, args, text, timeoutMs }) {
+  return new Promise((resolve, reject) => {
+    let child
+    try {
+      child = spawn(cmd, args, {
+        shell: false,
+        stdio: ['pipe', 'ignore', 'pipe'],
+      })
+    } catch (error) {
+      reject(error)
+      return
+    }
+    let settled = false
+    let stderr = ''
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        // Ignore already exited child.
+      }
+      const err = new Error(`${cmd} timed out after ${timeoutMs}ms`)
+      err.code = 'ETIMEDOUT'
+      err.timedOut = true
+      reject(err)
+    }, timeoutMs)
+    timer.unref?.()
+
+    const finish = (err) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (err) reject(err)
+      else resolve()
+    }
+
+    child.stderr?.setEncoding('utf8')
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 1024) stderr += chunk
+    })
+    child.on('error', (error) => finish(error))
+    child.stdin?.on('error', (error) => {
+      // EPIPE can fire before 'close' if the child exits immediately.
+      if (error?.code !== 'EPIPE') finish(error)
+    })
+    child.on('close', (code, signal) => {
+      if (code === 0) {
+        finish(null)
+        return
+      }
+      const detail = stderr.trim()
+      const why = signal ? `signal ${signal}` : `exit ${code}`
+      finish(new Error(`${cmd} failed (${why})${detail ? `: ${detail}` : ''}`))
+    })
+
+    try {
+      child.stdin?.end(text, 'utf8')
+    } catch (error) {
+      finish(error)
+    }
+  })
+}
+
+/**
+ * Copy UTF-8 text to the system clipboard (with optional OSC 52 fallback).
+ *
+ * @param {string} text
+ * @param {{
+ *   platform?: string,
+ *   run?: (req: {cmd: string, args: string[], text: string, timeoutMs: number}) => Promise<void>,
+ *   output?: NodeJS.WritableStream,
+ *   osc52?: boolean,
+ *   timeoutMs?: number,
+ * }} [options]
+ * @returns {Promise<{ok: true, chars: number, bytes: number, method: string}>}
+ */
+export async function writeClipboardText(text, options = {}) {
+  if (typeof text !== 'string') {
+    throw mediaError('ECLIPBOARD_EMPTY', 'clipboard text must be a string')
+  }
+  if (text === '') {
+    throw mediaError('ECLIPBOARD_EMPTY', 'nothing to copy to clipboard')
+  }
+  const platform = options.platform ?? process.platform
+  const run = typeof options.run === 'function' ? options.run : defaultClipboardWriteRunner
+  const output = options.output === undefined ? process.stdout : options.output
+  const timeoutMs =
+    Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : CLIPBOARD_TIMEOUT_MS
+  const chars = [...text].length
+  const bytes = Buffer.byteLength(text, 'utf8')
+
+  const commands = defaultClipboardCommands(platform)
+  let lastError
+  for (const { cmd, args } of commands) {
+    try {
+      await run({ cmd, args, text, timeoutMs })
+      return { ok: true, chars, bytes, method: cmd }
+    } catch (error) {
+      lastError = error
+    }
+  }
+
+  const allowOsc52 =
+    options.osc52 === true || (options.osc52 !== false && output !== null && output !== undefined && output.isTTY === true)
+  if (allowOsc52 && output !== null && output !== undefined && typeof output.write === 'function') {
+    output.write(encodeOsc52(text))
+    return { ok: true, chars, bytes, method: 'osc52' }
+  }
+
+  const reason =
+    lastError !== undefined
+      ? sanitizeTerminalText(lastError instanceof Error ? lastError.message : lastError, { max: 300 })
+      : `unsupported platform ${sanitizeTerminalText(platform, { max: 40 }) || 'unknown'}`
+  throw mediaError('ECLIPBOARD_WRITE_FAILED', `could not copy text to clipboard: ${reason}`, lastError)
 }

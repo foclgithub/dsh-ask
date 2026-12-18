@@ -32,6 +32,7 @@ import {
   readClipboardImage,
   sanitizeTerminalText,
   splitDragPaths,
+  writeClipboardText,
 } from './dsh-media.mjs'
 import { createTranslator, DEFAULT_LANGUAGE, INVALID_LANGUAGE_CODE, resolveLanguage } from './dsh-i18n.mjs'
 import { CLI_CATALOG } from './dsh-cli-messages.mjs'
@@ -39,6 +40,8 @@ import { CLI_CATALOG } from './dsh-cli-messages.mjs'
 const HOME = process.env.DSH_HOME ?? join(homedir(), '.dsh')
 const DIR = join(HOME, 'local-cli')
 const WIDTH = Math.max(40, Math.min(process.stdout.columns || 100, 120))
+const DEFAULT_TIMEOUT_MS = 180_000
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 600_000
 
 const COLOR_AUTO =
   process.stdout.isTTY === true &&
@@ -1412,6 +1415,8 @@ async function askStream(host, body, print = true, extra = {}) {
       case 'done':
         done = frame
         break
+      case 'ping':
+        break
       default:
         break
     }
@@ -1697,6 +1702,7 @@ const CONNECT_COMMANDS = [
   ['/status', msg('Session, cwd, queue, attachments and the last turn')],
   ['/clear', msg('clear the screen only; the conversation is untouched')],
   ['/history', msg('reprint the conversation')],
+  ['/copy', msg('copy the latest answer or session id: /copy [id]')],
   ['/pending', msg('queued prompts: /edit <n> <text>, /drop <n>, /steer <n>')],
   ['/id', msg('print the full Session id')],
   ['/help', msg('this list')],
@@ -1827,6 +1833,7 @@ function createTuiAdapter(host, options) {
       return loadImages(paths, { cwd })
     },
     loadClipboard: () => readClipboardImage(),
+    copyClipboard: (text) => writeClipboardText(text),
     validateBatch: (images) => prepareImageBatch(images, caps),
   }
 }
@@ -1889,7 +1896,7 @@ async function runTuiConnect(options, words, { initialPicker = false } = {}) {
         cwd: effectiveCwdOf(options),
         workspace: options.workspace,
         createWorkspace: options.createWorkspace === true,
-        timeoutMs: options.timeoutMs ?? 180_000,
+        timeoutMs: options.timeoutMs,
         tail: Math.min(Math.max(options.tail ?? 60, 1), 300),
         stream: options.stream,
         lang: LANGUAGE,
@@ -1944,6 +1951,7 @@ async function runConnect(argv, { initialPicker = false } = {}) {
     }
   }
 
+  let initialTranscriptItems = []
   if (startingNew === true) {
     let started
     try {
@@ -1966,6 +1974,7 @@ async function runConnect(argv, { initialPicker = false } = {}) {
   } else if (options.noHistory !== true) {
     const payload = await fetchTranscript(host, target, tail)
     target = payload.sessionId
+    initialTranscriptItems = Array.isArray(payload.items) ? payload.items : []
     const title = picked === undefined ? await titleOf(host, target) : labelOf(picked)
     process.stdout.write(`${renderTranscript(payload, headerOf(payload, title))}\n\n`)
   }
@@ -1981,6 +1990,14 @@ async function runConnect(argv, { initialPicker = false } = {}) {
   let active = null
   let lastTurn
   let lastFailure
+  let lastAnswerText = ''
+  for (let index = initialTranscriptItems.length - 1; index >= 0; index -= 1) {
+    const item = initialTranscriptItems[index]
+    if (item?.kind === 'assistant' && typeof item.text === 'string' && item.text.trim() !== '') {
+      lastAnswerText = item.text
+      break
+    }
+  }
 
   const print = (text = '') => process.stdout.write(`${text}\n`)
 
@@ -2113,11 +2130,16 @@ async function runConnect(argv, { initialPicker = false } = {}) {
     // during the wait can never queue the same files twice.
     const batch = attachments.pending.slice()
     attachments.pending = []
+    const wantsStream = options.stream !== false
     const body = {
       sessionId: target,
       text,
-      timeoutMs: options.timeoutMs ?? 180_000,
+      timeoutMs:
+        options.timeoutMs ?? (wantsStream ? DEFAULT_STREAM_IDLE_TIMEOUT_MS : DEFAULT_TIMEOUT_MS),
       cwd: sessionCwd,
+    }
+    if (options.timeoutMs === undefined && wantsStream) {
+      body.timeoutMode = 'idle'
     }
     if (batch.length > 0) {
       body.images = batch.map(({ mediaType, data, name }) => ({ mediaType, data, name }))
@@ -2176,6 +2198,9 @@ async function runConnect(argv, { initialPicker = false } = {}) {
     const tools = payload.tools ?? 0
     const shownSession = payload.sessionId ?? target
     lastTurn = { elapsedMs, tools, sessionId: shownSession, ok: payload.ok === true }
+    if (typeof payload.text === 'string' && payload.text.trim() !== '') {
+      lastAnswerText = payload.text
+    }
     const summary = dim(
       `· ${formatDuration(elapsedMs)} · ${tools} ${msg(tools === 1 ? 'tool call' : 'tool calls')} · ${msg(
         'session: {id}',
@@ -2339,6 +2364,38 @@ async function runConnect(argv, { initialPicker = false } = {}) {
         case '/history':
           await showHistory(host, target, tail, options)
           continue
+        case '/copy': {
+          try {
+            if (argument === 'id') {
+              await writeClipboardText(target)
+              print(dim(msg('copied session id {id} to clipboard', { id: target })))
+            } else if (argument === '') {
+              let textToCopy = lastAnswerText
+              if (textToCopy.trim() === '') {
+                const transcript = await fetchTranscript(host, target, 40)
+                const items = Array.isArray(transcript.items) ? transcript.items : []
+                for (let index = items.length - 1; index >= 0; index -= 1) {
+                  if (items[index]?.kind === 'assistant' && typeof items[index].text === 'string' && items[index].text.trim() !== '') {
+                    textToCopy = items[index].text
+                    lastAnswerText = textToCopy
+                    break
+                  }
+                }
+              }
+              if (textToCopy.trim() === '') {
+                print(dim(msg('nothing to copy yet')))
+              } else {
+                const copied = await writeClipboardText(textToCopy)
+                print(dim(msg('copied {chars} character(s) to clipboard', { chars: copied.chars })))
+              }
+            } else {
+              print(msg('usage: /copy [id]'))
+            }
+          } catch (error) {
+            print(`${red(msg('cannot copy'))} · ${String(error?.message ?? error)}`)
+          }
+          continue
+        }
         case '/pending':
         case '/queue':
           print(renderQueue(await fetchQueue(host, target)))
@@ -3331,7 +3388,16 @@ async function main(argv = process.argv.slice(2)) {
     showImages(loadedImages, options)
   }
 
-  const body = { text, cwd: options.cwd ?? process.cwd(), timeoutMs: options.timeoutMs ?? 180_000 }
+  const wantsStream = options.json !== true && options.stream !== false
+  const body = {
+    text,
+    cwd: options.cwd ?? process.cwd(),
+    timeoutMs:
+      options.timeoutMs ?? (wantsStream ? DEFAULT_STREAM_IDLE_TIMEOUT_MS : DEFAULT_TIMEOUT_MS),
+  }
+  if (options.timeoutMs === undefined && wantsStream) {
+    body.timeoutMode = 'idle'
+  }
   if (options.sessionId !== undefined) body.sessionId = options.sessionId
   if (options.workspace !== undefined) {
     body.workspace = options.workspace
@@ -3341,7 +3407,6 @@ async function main(argv = process.argv.slice(2)) {
     body.images = batch.map(({ mediaType, data, name }) => ({ mediaType, data, name }))
   }
 
-  const wantsStream = options.json !== true && options.stream !== false
   const payload = wantsStream ? await askStream(host, body) : await askOnce(host, body)
   if (options.json) {
     process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`)

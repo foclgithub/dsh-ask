@@ -129,7 +129,9 @@ dsh-ask --lang en status                 # 用英文输出状态
 DSH_ASK_LANG=en dsh-ask list             # 用环境变量固定英文
 ```
 
-常用选项：`-c/--cwd`、`-w/--workspace`、`-t/--timeout <ms>`（默认 180000）、`--json`、`--no-stream`、`--no-history`、`--plain`、`--color`、`--lang zh|en`、`-u/--url`、`--no-start`、`--start-timeout`、`--app`。`--` 之后的内容都当作提示词文本。带提示词的一次性问答、`list`、`history`、`workspaces`、`queue`、`status` 不进入全屏界面。`--json` 下 stdout 保持纯 JSON；参数或附件错误退出码为 2，失败为 1。
+常用选项：`-c/--cwd`、`-w/--workspace`、`-t/--timeout <ms>`（默认流式空闲 600000，非流式等待 180000，显式指定时按总等待时间计，超时不取消远端任务）、`--json`、`--no-stream`、`--no-history`、`--plain`、`--color`、`--lang zh|en`、`-u/--url`、`--no-start`、`--start-timeout`、`--app`。`--` 之后的内容都当作提示词文本。带提示词的一次性问答、`list`、`history`、`workspaces`、`queue`、`status` 不进入全屏界面。`--json` 下 stdout 保持纯 JSON；参数或附件错误退出码为 2，失败为 1。
+
+**异步执行与随时查询（无需挂着盯守）**：提示词一旦被桌面 Host 接收，就会在桌面侧独立异步运行，不需要一直挂着长连接等待整轮结束。交互下按 `Ctrl+C`、脚本/Agent 派发时传短 `-t`（例如 `dsh-ask new -w <ws>` 拿到 `<id>` 后用 `dsh-ask --no-start --json -t 2000 -s <id> "任务"` 投递；返回 `code:"timeout"` 仅代表仍在后台跑，不是取消或失败）即可松手；之后随时通过 `dsh-ask status <id>`、`dsh-ask history <id> -n 30`、`dsh-ask awaiting <id>`、`dsh-ask queue <id>` 或 `dsh-ask list` 查询实时进度与最终输出。
 
 ## 语言：中文与 English
 
@@ -154,6 +156,8 @@ DSH_ASK_LANG=en dsh-ask list             # 用环境变量固定英文
 
 **English summary.** `--lang zh|en` (or `--lang=zh`) selects the text this tool prints and works for every subcommand and interactive entry (`connect`, `resume`, bare `dsh-ask`), before or after the subcommand; `-h/--help` follows it too. `DSH_ASK_LANG=zh|en` does the same. The desktop **Plugins > DSH Ask Terminal > Component config** language setting (`auto|zh|en`) is rendered by the plugin's browser resource `client.js` (not a CLI-installer module); saving writes the profile through the Host settings form. The setting applies only after the CLI reaches the Host (read from `health.cliPreferences.language`; `Config` only defines the field and labels, and `volatile` is a live read reference, not a non-persistence claim): a non-`auto` value wins over the POSIX locale chain `LC_ALL` > `LC_MESSAGES` > `LANG` (`zh*` → Chinese, `en*` → English), and `C`/`POSIX`/unknown/unset falls back to Chinese. `--help`, argument errors and pre-connection errors are offline: they use `--lang`/`DSH_ASK_LANG`/locale only and never connect to or start the Host. The language is settled during startup (after reaching the Host it is resolved again from the plugin preference), so a running TUI or line session needs a CLI restart to pick up a changed plugin setting or flag. It localizes this tool's own wording only: chat content, Host data, paths/ids, JSON keys and values and error codes pass through verbatim, and `--json` is byte-identical in both languages. It is not an instruction for the model's answer language. `locale/en.json` and `locale/zh.json` currently hold only the Host plugin manifest metadata (`meta.title`/`meta.description`); the plugin-settings labels (language) live inline in the `index.js` `Config` schema i18n labels and in `client.js`, not in those files. Neither is a runtime CLI catalog.
 
+旧工作区若登记为软链接，新会话会复用或注册真实目录，通过旧工作区查询也能找到新会话。
+
 ## 全屏界面
 
 stdin 和 stdout 都是终端时，裸 `dsh-ask`、`connect`、`resume` 以及不带提示词的 `-s <id>` 默认进入独占全屏界面；`--plain`、`DSH_ASK_PLAIN=1`、`--json`、`TERM=dumb` 或非 TTY 时退回逐行界面。原生层负责终端 raw 模式、备用屏幕、光标、bracketed paste、鼠标滚轮和 SIGWINCH；会话、草稿、命令、附件和流式消息仍由 Node 业务层处理。协议 JSON 只走 fd3/fd4，原生层不访问网络、不读 token、不启动 Host。
@@ -170,7 +174,7 @@ TTY 交互启动打开的是**本地草稿**，不会立即创建 Host 会话；
 - 新输入区按 Codex composer 的几何：最少 3 行（上留白 1 行、输入行、下留白 1 行），左内缩 2 列、右内缩 1 列；有附件时依次是附件行、分隔行和草稿；多行草稿按窗口高度增长，最多约面板高度的 2/3。
 - 输入区下方最多两行状态信息：首行是模型、effort、权限预设和运行状态，次行是上下文占用、累计 token、cache 命中、轮/步和输出速度；窄屏先缩为一行再隐藏。
 - 会话列表和帮助是整页；`/` 命令菜单贴在输入区上方，不重排 transcript。
-- 鼠标只用于滚轮逐行滚动；点击、拖拽和复制选择暂不支持。
+- 拖动鼠标选中文字，松开复制。双击选词或路径，三击选行。F4 切换鼠标捕获和终端原生选择。Ctrl+O 或 `/copy` 复制最新回答，`/copy id` 复制会话 ID。
 
 状态信息依赖桥接插件新增的 `/local-cli/status` 端点。bridge 代码更新后需要让 Host 重新加载插件才会生效：开发时通过 `link:` 安装的包可在 profile 重组时由 Host HMR 单独重载，**不需要重启桌面版**；已安装的正式包按 Host 的插件更新流程重新加载。未重载 bridge 的实例上这两行显示 `—`，`dsh-ask status` 会明确报错，聊天不受影响。该端点已在真实运行的桌面 Host 上通过 HMR 重载验证，能读到真实字段。
 

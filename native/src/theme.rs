@@ -41,6 +41,14 @@ pub const CODE_FG: Color = Color::Rgb(214, 214, 214);
 pub const INLINE_CODE_BG: Color = Color::Rgb(58, 58, 58);
 pub const INLINE_CODE_FG: Color = Color::Rgb(222, 222, 222);
 
+/// Mouse drag / multi-click text selection highlight.
+pub const SELECTION_BG: Color = Color::Rgb(47, 84, 138);
+pub const SELECTION_FG: Color = Color::Rgb(245, 248, 255);
+
+/// Transient copy / mode toast on the bottom-right corner.
+pub const TOAST_BG: Color = Color::Rgb(36, 78, 52);
+pub const TOAST_FG: Color = Color::Rgb(230, 250, 236);
+
 /// Accent foreground.
 pub fn accent() -> Style {
     Style::new().fg(ACCENT)
@@ -106,6 +114,16 @@ pub fn code_block_bg() -> Style {
 /// Inline code span.
 pub fn inline_code() -> Style {
     Style::new().fg(INLINE_CODE_FG).bg(INLINE_CODE_BG)
+}
+
+/// Selected transcript/modal/composer text highlight.
+pub fn selection() -> Style {
+    Style::new().fg(SELECTION_FG).bg(SELECTION_BG)
+}
+
+/// Transient confirmation toast badge.
+pub fn toast() -> Style {
+    Style::new().fg(TOAST_FG).bg(TOAST_BG).add_modifier(Modifier::BOLD)
 }
 
 /// Plain body text, i.e. the terminal's own foreground.

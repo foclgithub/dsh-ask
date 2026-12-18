@@ -408,6 +408,16 @@ fn inline_spans(text: &str, base: InlineStyle) -> Vec<Span<'static>> {
     while index < text.len() {
         let rest = &text[index..];
         let style = style_with(base, bold, italic, strike);
+        // Keep runs of underscores inside identifiers literal in the screen buffer.
+        if rest.starts_with('_') && text[..index].chars().next_back().is_some_and(char::is_alphanumeric) {
+            let next = rest.trim_start_matches('_');
+            if next.chars().next().is_some_and(char::is_alphanumeric) {
+                let count = rest.len() - next.len();
+                buf.push_str(&rest[..count]);
+                index += count;
+                continue;
+            }
+        }
         if rest.starts_with("**") || rest.starts_with("__") {
             flush_span(&mut spans, &mut buf, style);
             bold = !bold;
@@ -833,6 +843,12 @@ mod tests {
         assert!(rendered.iter().any(|l| l.contains("fn main() {}")));
         assert!(rendered.iter().any(|l| l.contains("│ quote")));
         assert!(rendered.iter().any(|l| l.contains("bold") && l.contains("code")));
+    }
+
+    #[test]
+    fn inline_identifiers_keep_underscores_for_mouse_copy() {
+        let lines = in_markdown_lines("LINK_OK foo__bar _word_ __bold__", 80);
+        assert_eq!(lines[0].to_string(), "LINK_OK foo__bar word bold");
     }
 
     #[test]

@@ -76,7 +76,7 @@ function makeRequest({ token, url }) {
 
 async function createEnv({ items = [], workspaces = [] } = {}) {
   const routes = new Map()
-  const calls = { create: 0, list: 0 }
+  const calls = { create: 0, list: 0, sessions: [] }
   const ctx = {
     effect(fn) {
       const disposer = fn()
@@ -98,12 +98,18 @@ async function createEnv({ items = [], workspaces = [] } = {}) {
       list() {
         return workspaces
       },
-      create() {
+      create(path) {
         calls.create += 1
-        return { id: 'created-workspace', path: '/never-created' }
+        const workspace = { id: 'created-workspace', path, sessionIds: [] }
+        workspaces.push(workspace)
+        return workspace
       },
     },
     sessionController: {
+      async create(request) {
+        calls.sessions.push(request)
+        return { sessionId: 'new-session' }
+      },
       async list() {
         calls.list += 1
         return { items }
@@ -192,6 +198,30 @@ test('subagent Sessions never consume list slots', async () => {
   const { body } = await callSessions(env, '?limit=2')
   assert.deepEqual(body.sessions.map((row) => row.sessionId), ['s-a', 's-b'])
   assert.deepEqual(body.scope, { type: 'all' })
+})
+
+test('a legacy symlink workspace creates once against the real directory and reuses it', async () => {
+  const target = await realpath(await mkdtemp(join(ROOT, 'target-')))
+  const alias = join(ROOT, 'legacy-link')
+  await symlink(target, alias)
+  const workspaces = [{ id: 'legacy', path: alias, title: 'Legacy', sessionIds: ['old'] }]
+  const env = await createEnv({ workspaces, items: [sessionRow('old', target), sessionRow('new-session', target)] })
+  for (const workspace of ['legacy', alias, 'Legacy', target]) {
+    const route = '/local-cli/create'
+    const req = makeRequest({ token: env.token, url: route })
+    req.method = 'POST'
+    req[Symbol.asyncIterator] = async function* () { yield Buffer.from(JSON.stringify({ workspace })) }
+    const res = makeResponse()
+    await env.routes.get(route)(req, res)
+    assert.equal(res.status, 200)
+    assert.equal(env.calls.sessions.at(-1).workspaceId, 'created-workspace')
+    assert.equal(JSON.parse(res.text).workspace.path, target)
+  }
+  assert.equal(env.calls.sessions.length, 4)
+  assert.equal(env.calls.create, 1)
+  workspaces[1].sessionIds.push('new-session')
+  const { body } = await callSessions(env, '?workspace=legacy')
+  assert.deepEqual(body.sessions.map(item => item.sessionId), ['old', 'new-session'])
 })
 
 test('a symlinked alias path matches the same workspace and cwd', async () => {

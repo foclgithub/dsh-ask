@@ -67,7 +67,10 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 // 12 MiB of decoded images (about 16 MiB of base64) plus envelope overhead.
 const BODY_LIMIT = IMAGE_BODY_LIMIT_BYTES
 const DEFAULT_TIMEOUT = 180_000
-const MAX_TIMEOUT = 900_000
+const MAX_TIMEOUT = 3_600_000
+const STREAM_TICK_MS = 1_000
+const STREAM_PING_MS = 15_000
+const MAX_IDLE_WALL_MS = 3_600_000
 
 function stateDir() {
   return join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'local-cli')
@@ -247,15 +250,34 @@ export function apply(ctx, config) {
     const byPath = all.find((workspace) => workspace.path === expandHome(reference))
     if (byPath !== undefined) return { workspace: byPath }
 
+    if (reference.startsWith('/') || reference.startsWith('~/')) {
+      const target = canonicalPath(reference)
+      const registered = all.find(workspace => workspace.path === target)
+      if (registered) return { workspace: registered }
+    }
+
     if (create === true) {
       const target = expandHome(reference)
       await mkdir(target, { recursive: true })
-      const created = await registry().create(target)
+      const created = await registry().create(canonicalPath(target))
       return { workspace: created, created: true }
     }
     return {
       error: `no workspace matches ${JSON.stringify(reference)} (pass createWorkspace to register a path)`,
     }
+  }
+
+  // Desktop validates the real cwd against the stored path after creating
+  // a Session. Resolve legacy symlink registrations before that side effect.
+  async function workspaceForCreation(reference, create) {
+    const resolved = await resolveWorkspace(reference, create)
+    const path = resolved.workspace?.path
+    if (!path) return resolved
+    const target = canonicalPath(path)
+    if (path === target) return resolved
+    const existing = registry().list().find(workspace => workspace.path === target)
+    if (existing) return { workspace: existing }
+    return { workspace: await registry().create(target), created: true }
   }
 
   /** Canonical absolute path for cwd/workspace comparisons; creates nothing. */
@@ -626,7 +648,7 @@ export function apply(ctx, config) {
         : typeof body.workspaceId === 'string' && body.workspaceId !== ''
           ? body.workspaceId
           : undefined
-    const resolved = await resolveWorkspace(reference, body.createWorkspace === true)
+    const resolved = await workspaceForCreation(reference, body.createWorkspace === true)
     if (resolved.error !== undefined) return { error: resolved.error }
     const request = {}
     if (resolved.workspace !== undefined) request.workspaceId = resolved.workspace.id
@@ -762,6 +784,11 @@ export function apply(ctx, config) {
               transport: 'official-node-client',
               routes: approvalRoutes.paths,
             },
+            stream: {
+              idleTimeout: true,
+              ping: true,
+              maxTimeoutMs: MAX_TIMEOUT,
+            },
           },
         })
       },
@@ -840,6 +867,11 @@ export function apply(ctx, config) {
               return reply(res, 404, { ok: false, code: 'no-such-workspace', error: found.error })
             }
             const allowed = new Set((found.workspace.sessionIds ?? []).map((id) => String(id)))
+            const target = canonicalPath(found.workspace.path)
+            if (target !== found.workspace.path) {
+              const current = registry().list().find(workspace => workspace.path === target)
+              for (const id of current?.sessionIds ?? []) allowed.add(String(id))
+            }
             const items = (await visibleSessionItems()).filter((item) => allowed.has(String(item.sessionId)))
             return reply(res, 200, {
               ok: true,
@@ -1037,7 +1069,7 @@ export function apply(ctx, config) {
               : typeof body.workspaceId === 'string' && body.workspaceId !== ''
                 ? body.workspaceId
                 : undefined
-          const resolved = await resolveWorkspace(reference, body.createWorkspace === true)
+          const resolved = await workspaceForCreation(reference, body.createWorkspace === true)
           if (resolved.error !== undefined) {
             return reply(res, 404, { ok: false, code: 'no-such-workspace', error: resolved.error })
           }
@@ -1116,6 +1148,7 @@ export function apply(ctx, config) {
         const payload = promptPayload(body)
         if (payload.error !== undefined) return replyInvalidPayload(res, payload.error)
         const timeoutMs = Math.min(Math.max(Number(body.timeoutMs) || DEFAULT_TIMEOUT, 1_000), MAX_TIMEOUT)
+        const timeoutMode = body.timeoutMode === 'idle' ? 'idle' : 'wall'
 
         const prepared = await prepareSession(body)
         if (prepared.error !== undefined) {
@@ -1128,18 +1161,23 @@ export function apply(ctx, config) {
           'cache-control': 'no-store',
           'x-accel-buffering': 'no',
         })
+        let lastWriteAt = Date.now()
         const send = (frame) => {
           try {
             res.write(`${JSON.stringify(frame)}\n`)
+            lastWriteAt = Date.now()
           } catch {
             // The client went away; the timeout or the abort closes the loop.
           }
         }
         const stop = new AbortController()
-        req.on('close', () => stop.abort())
+        const onClose = () => stop.abort()
+        req.on('close', onClose)
 
         send({ t: 'session', sessionId })
-        const deadline = Date.now() + timeoutMs
+        const startedAt = Date.now()
+        let deadline = startedAt + timeoutMs
+        const hardDeadline = startedAt + Math.max(timeoutMs, MAX_IDLE_WALL_MS)
         let answer = ''
         // A step whose text arrived as deltas must not be emitted again when its
         // assistant message commits.
@@ -1172,39 +1210,68 @@ export function apply(ctx, config) {
             // Host explicitly refused the images, so the client knows it can
             // keep them instead of discarding the upload.
             send({ t: 'error', ...promptFailurePayload(error, sessionId) })
-            try {
-              res.end()
-            } catch {
-              // Already closed.
-            }
             return
           }
 
+          let nextStep = null
+          let endedBy = null
           for (;;) {
-            // Race the next frame against a heartbeat: a turn blocked on an
-            // approval or a question produces no frames at all, so the deadline
-            // and the pending-input probe must still run.
-            const raced = await Promise.race([
-              iterator.next().then((step) => ({ step })),
-              new Promise((resolve) => {
-                const timer = setTimeout(() => resolve({ tick: true }), 1_000)
-                timer.unref?.()
-              }),
-            ])
-            if (raced.tick === true) {
-              if (Date.now() > deadline) {
-                send({ t: 'timeout' })
+            if (stop.signal.aborted === true) {
+              endedBy = 'aborted'
+              break
+            }
+            // Keep a single in-flight iterator.next() across heartbeats so a
+            // tick never stacks queued .next() promises and swallows frames.
+            if (nextStep === null) {
+              nextStep = iterator.next().then(
+                (step) => ({ kind: 'step', step }),
+                (error) => ({ kind: 'error', error }),
+              )
+            }
+            let timer
+            const tickPromise = new Promise((resolve) => {
+              const remaining = Math.max(0, deadline - Date.now())
+              timer = setTimeout(() => resolve({ kind: 'tick' }), Math.min(STREAM_TICK_MS, remaining))
+              timer.unref?.()
+            })
+            const raced = await Promise.race([nextStep, tickPromise])
+            clearTimeout(timer)
+
+            if (raced.kind === 'error') {
+              nextStep = null
+              if (stop.signal.aborted === true) {
+                endedBy = 'aborted'
                 break
               }
+              throw raced.error
+            }
+            const now = Date.now()
+            if (now >= deadline) {
+              send({ t: 'timeout' })
+              endedBy = 'timeout'
+              break
+            }
+            if (raced.kind === 'tick') {
               const state = await ctx.sessionController.state({ sessionId }, stop.signal)
               if ((state.pendingInput ?? []).length > 0) {
                 send({ t: 'input-required', pending: state.pendingInput })
+                endedBy = 'input-required'
                 break
+              }
+              if (now - lastWriteAt >= STREAM_PING_MS) {
+                send({ t: 'ping' })
               }
               continue
             }
+            nextStep = null
             const step = raced.step
-            if (step.done === true) break
+            if (step.done === true) {
+              endedBy = 'eof'
+              break
+            }
+            if (timeoutMode === 'idle') {
+              deadline = Math.min(Date.now() + timeoutMs, hardDeadline)
+            }
             const frame = step.value
             if (ours !== true) {
               if (frame.type === 'event' && frame.event?.type === 'user/message') {
@@ -1264,18 +1331,25 @@ export function apply(ctx, config) {
               // Our turn is over. A queued prompt may already have started the
               // next one, so `running` is not the signal here.
               send({ t: 'turn-end', reason: event.data?.reason?.kind })
+              endedBy = 'turn-end'
               break
             }
-
           }
-          send({ t: 'done', ok: true, sessionId, text: answer })
+          if (endedBy === 'turn-end' || endedBy === 'eof') {
+            send({ t: 'done', ok: true, sessionId, text: answer })
+          }
         } catch (error) {
-          send({ t: 'error', error: error instanceof Error ? error.message : String(error) })
-        }
-        try {
-          res.end()
-        } catch {
-          // Already closed.
+          if (stop.signal.aborted !== true) {
+            send({ t: 'error', error: error instanceof Error ? error.message : String(error) })
+          }
+        } finally {
+          req.off?.('close', onClose)
+          stop.abort()
+          try {
+            res.end()
+          } catch {
+            // Already closed.
+          }
         }
       },
     }),
@@ -1321,7 +1395,7 @@ export function apply(ctx, config) {
                 : typeof body.workspaceId === 'string' && body.workspaceId !== ''
                   ? body.workspaceId
                   : undefined
-            const resolved = await resolveWorkspace(reference, body.createWorkspace === true)
+            const resolved = await workspaceForCreation(reference, body.createWorkspace === true)
             if (resolved.error !== undefined) {
               return reply(res, 404, { ok: false, code: 'no-such-workspace', error: resolved.error })
             }

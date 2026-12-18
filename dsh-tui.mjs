@@ -198,6 +198,37 @@ function argSummary(raw) {
   return firstLine(value, 70)
 }
 
+/** Extract fenced Markdown code blocks (``` or ~~~) in document order. */
+function extractFencedCodeBlocks(text) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n')
+  const blocks = []
+  let fence = null
+  let current = []
+  for (const line of lines) {
+    const trimmed = line.trimStart()
+    if (fence === null) {
+      const open = trimmed.match(/^(`{3,}|~{3,})/)
+      if (open !== null) {
+        fence = { ch: open[1][0], len: open[1].length }
+        current = []
+      }
+      continue
+    }
+    const closeMatch = trimmed.match(new RegExp(`^\\${fence.ch}{${fence.len},}\\s*$`))
+    if (closeMatch !== null) {
+      blocks.push(current.join('\n'))
+      fence = null
+      current = []
+    } else {
+      current.push(line)
+    }
+  }
+  if (fence !== null && current.length > 0) {
+    blocks.push(current.join('\n'))
+  }
+  return blocks
+}
+
 // ---------------------------------------------------------------------------
 // Permission / pending-answer helpers
 // ---------------------------------------------------------------------------
@@ -501,6 +532,7 @@ const CONTROL_KEYS = new Map([
   ['\x0b', 'ctrl-k'],
   ['\x0c', 'ctrl-l'],
   ['\x0e', 'ctrl-n'],
+  ['\x0f', 'ctrl-o'],
   ['\x10', 'ctrl-p'],
   ['\x11', 'ctrl-q'],
   ['\x15', 'ctrl-u'],
@@ -664,6 +696,7 @@ const COMMANDS = [
   ['/permissions', 'cmd.permissions'],
   ['/approvals', 'cmd.approvals'],
   ['/history', 'cmd.history'],
+  ['/copy', 'cmd.copy'],
   ['/clear', 'cmd.clear'],
   ['/attach', 'cmd.attach'],
   ['/paste', 'cmd.paste'],
@@ -714,11 +747,13 @@ const HELP_KEYS = [
   ['Ctrl+C', 'key.ctrlC'],
   ['Ctrl+V', 'key.ctrlV'],
   ['Ctrl+L', 'key.ctrlL'],
+  ['Ctrl+O', 'key.ctrlO'],
   ['PgUp / PgDn', 'key.page'],
   ['Ctrl+P / Ctrl+N', 'key.ctrlPN'],
   ['F1', 'key.f1'],
   ['F2', 'key.f2'],
   ['F3', 'key.f3'],
+  ['F4', 'key.f4'],
   ['Ctrl+Q', 'key.ctrlQ'],
 ]
 
@@ -908,9 +943,11 @@ export async function runTui(config = {}) {
   const HINT_CREATING = t('hint.creating')
   const HINT_COMMANDS = t('hint.commands')
 
+  const explicitTimeout = Number.isFinite(options.timeoutMs)
   const state = {
     baseCwd: typeof options.cwd === 'string' && options.cwd !== '' ? options.cwd : process.cwd(),
-    timeoutMs: Number.isFinite(options.timeoutMs) ? options.timeoutMs : 180_000,
+    explicitTimeout,
+    timeoutMs: explicitTimeout ? options.timeoutMs : 600_000,
     tail: Math.min(Math.max(Number.isFinite(options.tail) ? options.tail : 60, 1), 300),
     stream: options.stream !== false,
     noHistory: options.noHistory === true,
@@ -1196,7 +1233,9 @@ export async function runTui(config = {}) {
     if (state.notice !== '') return state.notice
     if (state.submitBusy !== null) return t('hint.submitting')
     if (hasAttention(session)) return attentionHint(session)
-    if (session !== undefined && state.watches.has(session.key)) return WATCH_HINT
+    if (session !== undefined && state.watches.has(session.key)) {
+      return state.watches.get(session.key)?.reason === 'timeout' ? WATCH_TIMEOUT_HINT : WATCH_HINT
+    }
     if (session !== undefined && session.sessionId === '') return HINT_DRAFT
     if (state.phase === 'pick') return HINT_PICK
     return HINT_READY
@@ -1294,6 +1333,7 @@ export async function runTui(config = {}) {
   // once. Nothing here auto-allows, auto-answers, or re-sends a prompt.
 
   const WATCH_HINT = t('hint.watch')
+  const WATCH_TIMEOUT_HINT = t('hint.watchTimeout')
 
   function pageColumns() {
     const columns = Number(output?.columns)
@@ -4941,6 +4981,9 @@ export async function runTui(config = {}) {
       timeoutMs: state.timeoutMs,
       cwd: session.cwd,
     }
+    if (state.explicitTimeout !== true && state.stream !== false) {
+      body.timeoutMode = 'idle'
+    }
     if (batch.length > 0) {
       body.images = batch.map(({ mediaType, data, name }) => ({ mediaType, data, name }))
     }
@@ -5089,6 +5132,20 @@ export async function runTui(config = {}) {
     }
     if (payload.code === 'stream-interrupted' || payload.code === 'incomplete-stream') {
       systemNote(session, t('misc.the-remote-session-may-still-be-running-2'))
+    }
+    if (payload.code === 'timeout') {
+      session.status = 'ready'
+      session.remoteRunning = true
+      systemNote(session, t('misc.timeout-still-running-watching'))
+      if (
+        typeof adapter.fetchStatus === 'function' ||
+        typeof adapter.fetchTranscript === 'function' ||
+        typeof adapter.fetchAwaiting === 'function'
+      ) {
+        startRemoteWatch(session, { reason: 'timeout' })
+      }
+      requestRender()
+      return
     }
     session.status = 'ready'
     session.remoteRunning = false
@@ -5300,12 +5357,94 @@ export async function runTui(config = {}) {
     requestRender()
   }
 
+  function resolveCopyTarget(session, argument) {
+    const arg = String(argument ?? '').trim()
+    const assistants = session.messages.filter(
+      (message) => message?.role === 'assistant' && typeof message.text === 'string' && message.text.trim() !== '',
+    )
+    if (arg === '') {
+      if (assistants.length === 0) return { error: t('copy.noLatest') }
+      return { text: assistants[assistants.length - 1].text, label: t('copy.labelLatest') }
+    }
+    if (arg === 'id') {
+      if (session.sessionId === '') return { error: t('copy.noSessionId') }
+      return { text: session.sessionId, label: t('copy.labelId') }
+    }
+    if (arg === 'input') {
+      if (session.input === '') return { error: t('copy.emptyInput') }
+      return { text: session.input, label: t('copy.labelInput') }
+    }
+    if (arg === 'all') {
+      const parts = []
+      for (const message of session.messages) {
+        const text = typeof message?.text === 'string' ? message.text.trim() : ''
+        if (text === '') continue
+        if (message.role === 'user') parts.push(`› ${text}`)
+        else if (message.role === 'assistant') parts.push(`• ${text}`)
+        else if (message.role === 'error') parts.push(`! ${text}`)
+      }
+      if (parts.length === 0) return { error: t('copy.emptyTranscript') }
+      return { text: parts.join('\n\n'), label: t('copy.labelAll') }
+    }
+    const codeMatch = arg.match(/^code(?:\s+(\d+))?$/i)
+    if (codeMatch !== null) {
+      const wanted = codeMatch[1] === undefined ? 1 : Number(codeMatch[1])
+      if (wanted < 1) return { error: t('copy.usage') }
+      const blocksFromNewest = []
+      for (let index = assistants.length - 1; index >= 0; index -= 1) {
+        const blocks = extractFencedCodeBlocks(assistants[index].text)
+        for (let b = blocks.length - 1; b >= 0; b -= 1) {
+          blocksFromNewest.push(blocks[b])
+        }
+      }
+      if (wanted > blocksFromNewest.length) return { error: t('copy.noCodeBlock', { index: wanted }) }
+      return {
+        text: blocksFromNewest[wanted - 1],
+        label: t('copy.labelCode', { index: wanted }),
+      }
+    }
+    if (/^\d+$/.test(arg)) {
+      const wanted = Number(arg)
+      if (wanted < 1) return { error: t('copy.usage') }
+      if (wanted > assistants.length) return { error: t('copy.noMessageAt', { index: wanted }) }
+      return {
+        text: assistants[assistants.length - wanted].text,
+        label: t('copy.labelMessage', { index: wanted }),
+      }
+    }
+    return { error: t('copy.usage') }
+  }
+
+  async function copySessionContent(session, argument = '') {
+    if (typeof adapter.copyClipboard !== 'function') {
+      setNotice(t('copy.unavailable'))
+      return
+    }
+    const target = resolveCopyTarget(session, argument)
+    if (target.error !== undefined) {
+      setNotice(target.error)
+      requestRender()
+      return
+    }
+    try {
+      const result = await adapter.copyClipboard(target.text)
+      const chars = Number.isFinite(result?.chars) ? result.chars : [...target.text].length
+      setNotice(t('copy.copied', { target: target.label, chars }))
+    } catch (error) {
+      addError(session, t('copy.failed', { error: String(error?.message ?? error) }))
+      requestRender()
+    }
+  }
+
   async function runCommand(session, text) {
     const command = text.split(/\s+/)[0]
     const argument = text.slice(command.length).trim()
     switch (command) {
       case '/help':
         pushHelpModal()
+        return
+      case '/copy':
+        await copySessionContent(session, argument)
         return
       case '/status':
         systemNote(session, statusText(session))
@@ -5732,6 +5871,11 @@ export async function runTui(config = {}) {
       case 'ctrl-l': {
         const session = activeSession()
         if (session !== undefined) clearMessages(session)
+        return
+      }
+      case 'ctrl-o': {
+        const session = activeSession()
+        if (session !== undefined) await copySessionContent(session, '')
         return
       }
       case 'ctrl-v':
